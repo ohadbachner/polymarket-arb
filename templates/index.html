@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Polymarket Arb Scanner</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+           max-width: 980px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }
+    h1 { margin-bottom: 0.2rem; }
+    .subtitle { color: #666; margin-top: 0; }
+    form { background: #f6f7f9; padding: 1rem 1.25rem; border-radius: 8px;
+           display: grid; grid-template-columns: 2fr 1fr 1fr 1fr auto; gap: 0.75rem; align-items: end; }
+    label { display: block; font-size: 0.85rem; color: #555; margin-bottom: 0.25rem; }
+    input[type=text], input[type=number], select {
+      width: 100%; padding: 0.45rem 0.6rem; border: 1px solid #ccd; border-radius: 4px;
+      font-size: 0.95rem; box-sizing: border-box; }
+    button { background: #1f6feb; color: white; border: 0; padding: 0.55rem 1.1rem;
+             border-radius: 4px; font-size: 0.95rem; cursor: pointer; }
+    button:hover { background: #1858b8; }
+    .error { background: #fde8e8; color: #9b1c1c; padding: 0.75rem 1rem; border-radius: 6px;
+             margin-top: 1rem; }
+    .banner { padding: 0.75rem 1rem; border-radius: 6px; margin: 1rem 0; }
+    .banner.good { background: #e6f6e6; color: #14532d; }
+    .banner.neutral { background: #eef2f7; color: #1f2a44; }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.5rem; font-size: 0.92rem; }
+    th, td { padding: 0.4rem 0.6rem; text-align: left; border-bottom: 1px solid #eee; }
+    th { background: #f6f7f9; font-weight: 600; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    h2 { margin-top: 2rem; border-bottom: 1px solid #eee; padding-bottom: 0.3rem; }
+    h3 { margin-top: 1.5rem; }
+    .meta { color: #666; font-size: 0.9rem; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.75rem; margin: 0.75rem 0; }
+    .stat { background: #f6f7f9; padding: 0.6rem 0.8rem; border-radius: 6px; }
+    .stat .k { font-size: 0.8rem; color: #666; }
+    .stat .v { font-size: 1.1rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .skipped { color: #92400e; font-size: 0.9rem; }
+  </style>
+</head>
+<body>
+  <h1>Polymarket Arb Scanner</h1>
+  <p class="subtitle">Top-of-book arb check, depth-aware maximin LP, optional Kelly sizing.</p>
+
+  <form method="post" action="/analyze">
+    <div>
+      <label for="event">Event slug or URL</label>
+      <input type="text" id="event" name="event" value="{{ form.event }}"
+             placeholder="eurovision-2026-winner" required>
+    </div>
+    <div>
+      <label for="budget">Budget (USDC)</label>
+      <input type="number" id="budget" name="budget" value="{{ form.budget }}" step="50" min="1">
+    </div>
+    <div>
+      <label for="fee">Fee (%)</label>
+      <input type="number" id="fee" name="fee" value="{{ form.fee }}" step="0.1" min="0">
+    </div>
+    <div>
+      <label for="mode">Mode</label>
+      <select id="mode" name="mode">
+        <option value="arb"   {% if form.mode == 'arb'   %}selected{% endif %}>Arb (maximin LP)</option>
+        <option value="kelly" {% if form.mode == 'kelly' %}selected{% endif %}>Kelly</option>
+        <option value="both"  {% if form.mode == 'both'  %}selected{% endif %}>Both</option>
+      </select>
+    </div>
+    <div><button type="submit">Analyze</button></div>
+  </form>
+
+  {% if error %}
+    <div class="error">{{ error }}</div>
+  {% endif %}
+
+  {% if result %}
+    <h2>{{ result.title }}</h2>
+    <p class="meta">
+      slug: <code>{{ result.slug }}</code> ·
+      tradable: {{ result.n_tradable }} / {{ result.n_total }} ·
+      negRisk: {{ "yes" if result.neg_risk else "no" }}
+    </p>
+    {% if result.skipped %}
+      <p class="skipped">Skipped (no book): {{ result.skipped|join(", ") }}</p>
+    {% endif %}
+
+    <h3>Order book snapshot</h3>
+    <table>
+      <thead>
+        <tr>
+          <th class="num">#</th><th>Question</th>
+          <th class="num">YES ask</th><th class="num">YES depth</th>
+          <th class="num">NO ask</th><th class="num">NO depth</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for m in result.markets %}
+        <tr>
+          <td class="num">{{ m.i }}</td>
+          <td>{{ m.question }}</td>
+          <td class="num">{{ m.yes_ask }}</td>
+          <td class="num">{{ m.yes_depth }}</td>
+          <td class="num">{{ m.no_ask }}</td>
+          <td class="num">{{ m.no_depth }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <h3>Arb check <span class="meta">(top-of-book, before fees)</span></h3>
+    <div class="grid">
+      <div class="stat"><div class="k">N outcomes</div><div class="v">{{ result.arb.n }}</div></div>
+      <div class="stat"><div class="k">Σ YES best_ask</div><div class="v">{{ result.arb.sum_yes }}</div></div>
+      <div class="stat"><div class="k">Σ NO best_ask</div><div class="v">{{ result.arb.sum_no }}</div></div>
+      <div class="stat"><div class="k">Verdict</div><div class="v">{{ result.arb.verdict }}</div></div>
+      <div class="stat"><div class="k">YES edge / $1</div><div class="v">{{ result.arb.yes_edge }}</div></div>
+      <div class="stat"><div class="k">NO edge / $1</div><div class="v">{{ result.arb.no_edge }}</div></div>
+    </div>
+    {% if result.arb.has_arb %}
+      <div class="banner good">Top-of-book arbitrage detected. Running depth-aware optimizer.</div>
+    {% else %}
+      <div class="banner neutral">No top-of-book arb. Optimizer will likely allocate zero (and that's the right answer).</div>
+    {% endif %}
+
+    {% if result.arb_sol %}
+      <h3>Maximin LP <span class="meta">(depth-aware)</span></h3>
+      <div class="grid">
+        <div class="stat"><div class="k">Status</div><div class="v">{{ result.arb_sol.status }}</div></div>
+        <div class="stat"><div class="k">Capital used</div><div class="v">{{ result.arb_sol.cost }}</div></div>
+        <div class="stat"><div class="k">Worst-case profit</div><div class="v">{{ result.arb_sol.worst_profit }}</div></div>
+        <div class="stat"><div class="k">Worst-case ROI</div><div class="v">{{ result.arb_sol.roi }}</div></div>
+      </div>
+      {% if result.arb_sol.alloc %}
+        <table>
+          <thead><tr><th>Leg</th><th class="num">Shares</th><th class="num">Best ask</th><th class="num">Cost</th></tr></thead>
+          <tbody>
+            {% for r in result.arb_sol.alloc %}
+            <tr><td>{{ r.name }}</td><td class="num">{{ r.shares }}</td><td class="num">{{ r.best_ask }}</td><td class="num">{{ r.cost }}</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p class="meta">Optimizer chose to bet nothing — no risk-free trade exists at current prices.</p>
+      {% endif %}
+    {% endif %}
+
+    {% if result.kelly_sol %}
+      <h3>Kelly <span class="meta">(expected log-wealth)</span></h3>
+      {% if result.kelly_sol.error %}
+        <div class="error">{{ result.kelly_sol.error }}</div>
+      {% else %}
+        <div class="grid">
+          <div class="stat"><div class="k">Status</div><div class="v">{{ result.kelly_sol.status }}</div></div>
+          <div class="stat"><div class="k">Capital used</div><div class="v">{{ result.kelly_sol.cost }}</div></div>
+          <div class="stat"><div class="k">E[profit]</div><div class="v">{{ result.kelly_sol.expected_profit }}</div></div>
+          <div class="stat"><div class="k">E[log wealth]</div><div class="v">{{ result.kelly_sol.expected_log_wealth }}</div></div>
+        </div>
+        {% if result.kelly_sol.alloc %}
+          <table>
+            <thead><tr><th>Leg</th><th class="num">Shares</th><th class="num">Best ask</th><th class="num">Cost</th></tr></thead>
+            <tbody>
+              {% for r in result.kelly_sol.alloc %}
+              <tr><td>{{ r.name }}</td><td class="num">{{ r.shares }}</td><td class="num">{{ r.best_ask }}</td><td class="num">{{ r.cost }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        {% else %}
+          <p class="meta">Kelly chose to bet nothing.</p>
+        {% endif %}
+      {% endif %}
+    {% endif %}
+  {% endif %}
+</body>
+</html>
